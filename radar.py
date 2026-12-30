@@ -51,6 +51,87 @@ def titulo_ok(titulo: str, incluye: list[str]) -> bool:
     return any(x in t for x in incluye)
 
 
+# ---------------- Puntaje de compatibilidad ----------------
+# Habilidades que tenés: (nombre a mostrar, patrones regex, peso)
+TUS_HABILIDADES = {
+    "🐍 Backend": [
+        ("Python", [r"\bpython\b"], 15),
+        ("FastAPI", [r"fastapi"], 15),
+        ("PostgreSQL", [r"postgres"], 10),
+        ("SQL", [r"\bsql\b"], 6),
+        ("Supabase", [r"supabase"], 8),
+        ("APIs REST", [r"\brest\b", r"api rest", r"restful"], 6),
+        ("Git", [r"\bgit\b", r"github", r"gitlab"], 4),
+        ("Docker", [r"docker"], 6),
+        ("Linux", [r"linux"], 4),
+        ("HTMX", [r"htmx"], 6),
+        ("CI/CD", [r"github actions", r"ci/cd", r"\bci\b"], 4),
+        ("Seguridad", [r"owasp", r"security", r"seguridad"], 4),
+        ("Flask/Django", [r"flask", r"django"], 4),
+        ("Cloudflare", [r"cloudflare"], 3),
+    ],
+    "🛡️ SOC / Ciberseguridad": [
+        ("SOC", [r"\bsoc\b"], 12),
+        ("SIEM", [r"\bsiem\b"], 12),
+        ("Splunk", [r"splunk"], 10),
+        ("Wazuh", [r"wazuh"], 10),
+        ("Triage/Incidentes", [r"triage", r"incident", r"incidente"], 8),
+        ("Monitoreo/alertas", [r"monitore", r"monitoring", r"alert"], 6),
+        ("Redes TCP/IP", [r"tcp/ip", r"networking", r"\bredes\b", r"firewall"], 6),
+        ("Linux", [r"linux"], 5),
+        ("Wireshark", [r"wireshark"], 5),
+        ("Python/scripting", [r"python", r"scripting", r"bash"], 5),
+        ("ISC2 CC", [r"\bisc2\b", r"certified in cybersecurity"], 8),
+        ("OWASP/Vulns", [r"owasp", r"vulnerab"], 4),
+        ("Phishing", [r"phishing"], 4),
+    ],
+}
+
+# Cosas que piden y no tenés (restan puntos): (nombre, patrones, penalidad)
+ALERTAS = [
+    ("Java", [r"\bjava\b(?!script)", r"spring boot"], 20),
+    (".NET/C#", [r"\.net\b", r"\bc#"], 20),
+    ("PHP", [r"\bphp\b", r"laravel"], 12),
+    ("Node.js", [r"node\.?js", r"nestjs"], 10),
+    ("Go", [r"\bgolang\b", r"\bgo developer\b"], 10),
+    ("React/Angular", [r"\breact\b", r"angular"], 6),
+    ("AWS/Azure/GCP", [r"\baws\b", r"azure", r"\bgcp\b"], 5),
+    ("Kubernetes", [r"kubernetes", r"\bk8s\b"], 6),
+    ("Inglés avanzado", [r"fluent english", r"english.{0,20}(fluent|advanced|c1|c2)", r"(fluent|advanced|excellent).{0,15}english",
+                         r"ingl[eé]s.{0,20}(avanzado|fluido|c1|c2)"], 15),
+    ("Cert. avanzada", [r"\boscp\b", r"\bcissp\b", r"\bcism\b", r"\bgcih\b"], 8),
+    ("Título obligatorio", [r"(t[ií]tulo|degree).{0,30}(excluyente|required|obligatorio)"], 8),
+]
+
+ANIOS_RE = re.compile(r"(\d{1,2})\s*\+?\s*(?:a[ñn]os|years|yrs)", re.I)
+
+
+def limpiar_html(t: str) -> str:
+    return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", t or ""))).lower()
+
+
+def puntuar(perfil: str, texto: str) -> tuple[int, list[str], list[str]]:
+    """Devuelve (puntaje 0-100, habilidades que coinciden, alertas)."""
+    tiene, faltan = [], []
+    puntos = 35
+    for nombre, patrones, peso in TUS_HABILIDADES[perfil]:
+        if any(re.search(p, texto) for p in patrones):
+            tiene.append(nombre)
+            puntos += peso
+    for nombre, patrones, penal in ALERTAS:
+        if any(re.search(p, texto) for p in patrones):
+            faltan.append(nombre)
+            puntos -= penal
+    anios = [int(n) for n in ANIOS_RE.findall(texto) if 0 < int(n) < 20]
+    if anios and max(anios) >= 3:
+        faltan.append(f"{max(anios)}+ años de experiencia")
+        puntos -= 15 if max(anios) >= 5 else 8
+    return max(0, min(100, puntos)), tiene, faltan
+
+
+PUNTAJE_MINIMO = 35   # por debajo de esto no te aviso (ponelo en 0 para ver todo)
+
+
 def cargar_vistos() -> dict:
     if SEEN_FILE.exists():
         return json.loads(SEEN_FILE.read_text())
@@ -100,6 +181,8 @@ def get_on_board(consulta: str) -> list[dict]:
             "detalle": ("Remoto" if a.get("remote") else "Argentina") + (
                 f" · USD {a['min_salary']}–{a['max_salary']}" if a.get("min_salary") and a.get("max_salary") else ""),
             "fuente": "Get on Board",
+            # todo el texto de la oferta (descripción, funciones, requisitos…) para el puntaje
+            "texto": limpiar_html(" ".join(str(v) for v in a.values() if isinstance(v, str))),
         })
     return ofertas
 
@@ -127,6 +210,7 @@ def remotive(consulta: str) -> list[dict]:
             "detalle": f"Remoto · {job.get('candidate_required_location') or 'sin restricción'}"
                        + (f" · {job['salary']}" if job.get("salary") else ""),
             "fuente": "Remotive",
+            "texto": limpiar_html(f"{job.get('title', '')} {job.get('description', '')} {' '.join(job.get('tags') or [])}"),
         })
     return ofertas
 
@@ -151,9 +235,17 @@ def enviar_telegram(texto: str) -> None:
 
 def formatear(perfil: str, o: dict) -> str:
     e = html.escape
+    p = o["puntaje"]
+    semaforo = "🟢" if p >= 65 else "🟡" if p >= 45 else "🔴"
     empresa = f" — {e(o['empresa'])}" if o["empresa"] else ""
-    return (f"{perfil}\n<b>{e(o['titulo'])}</b>{empresa}\n"
-            f"{e(o['detalle'])} · {e(o['fuente'])}\n<a href=\"{e(o['url'])}\">Ver oferta</a>")
+    lineas = [f"{semaforo} <b>{p}%</b> · {perfil}", f"<b>{e(o['titulo'])}</b>{empresa}",
+              f"{e(o['detalle'])} · {e(o['fuente'])}"]
+    if o["tiene"]:
+        lineas.append("✅ " + e(", ".join(o["tiene"])))
+    if o["faltan"]:
+        lineas.append("⚠️ " + e(", ".join(o["faltan"])))
+    lineas.append(f"<a href=\"{e(o['url'])}\">Ver oferta</a>")
+    return "\n".join(lineas)
 
 
 # ---------------- Principal ----------------
@@ -164,6 +256,7 @@ def main() -> None:
     ahora = time.time()
     nuevas: list[tuple[str, dict]] = []
     errores = []
+    descartadas = 0
 
     for perfil, cfg in PERFILES.items():
         for consulta in cfg["consultas"]:
@@ -181,10 +274,15 @@ def main() -> None:
                     if not titulo_ok(o["titulo"], cfg["titulo_incluye"]):
                         continue
                     vistos[o["id"]] = ahora
+                    texto = o.get("texto") or o["titulo"].lower()
+                    o["puntaje"], o["tiene"], o["faltan"] = puntuar(perfil, f"{o['titulo'].lower()} {texto}")
+                    if o["puntaje"] < PUNTAJE_MINIMO:
+                        descartadas += 1
+                        continue
                     nuevas.append((perfil, o))
                 time.sleep(1)
 
-    nuevas.sort(key=lambda x: x[1]["fecha"], reverse=True)
+    nuevas.sort(key=lambda x: (x[1]["puntaje"], x[1]["fecha"]), reverse=True)  # las que mejor encajan, primero
     if primera_vez:
         enviar_telegram("📡 <b>Radar de empleos activado.</b> Te aviso cada vez que aparezcan ofertas nuevas.")
 
@@ -193,10 +291,13 @@ def main() -> None:
     if len(nuevas) > MAX_POR_CORRIDA:
         enviar_telegram(f"…y {len(nuevas) - MAX_POR_CORRIDA} ofertas más. Ajustá los filtros si son demasiadas.")
 
+    if descartadas and nuevas:
+        enviar_telegram(f"🔕 Oculté {descartadas} ofertas con compatibilidad menor a {PUNTAJE_MINIMO}%.")
+
     if errores and len(errores) >= len(FUENTES) * sum(len(c["consultas"]) for c in PERFILES.values()):
         enviar_telegram("⚠️ Radar: no pude consultar ninguna fuente.\n" + html.escape("\n".join(errores[:3])))
 
-    print(f"Nuevas: {len(nuevas)} · Errores: {len(errores)}")
+    print(f"Nuevas: {len(nuevas)} · Descartadas por puntaje: {descartadas} · Errores: {len(errores)}")
     for err in errores:
         print("ERROR", err)
     guardar_vistos(vistos)
