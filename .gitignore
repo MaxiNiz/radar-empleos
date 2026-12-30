@@ -1,0 +1,29 @@
+# Variables de entorno y secretos (¡Lo más importante!)
+.env
+.env.*
+*.pem
+*.key
+secrets.json
+
+# Entornos virtuales de Python
+venv/
+.venv/
+env/
+
+# Archivos compilados y caché de Python
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Bases de datos locales
+*.sqlite3
+*.db
+
+# Configuración de editores (VS Code, PyCharm)
+.vscode/
+.idea/
+
+# Archivos del sistema operativo
+.DS_Store
+Thumbs.db
