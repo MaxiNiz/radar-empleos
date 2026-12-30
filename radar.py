@@ -17,14 +17,15 @@ import requests
 
 SEEN_FILE = Path(__file__).parent / "seen.json"
 MAX_POR_CORRIDA = 25          # tope de avisos por ejecución
-DIAS_MAXIMOS = 10             # ignorar ofertas más viejas que esto
+DIAS_MAXIMOS = 21             # ignorar ofertas más viejas que esto
 HEADERS = {"User-Agent": "radar-empleos/1.0 (uso personal)"}
 
 # Perfiles de búsqueda: consultas + palabras que tienen que aparecer en el título
 PERFILES = {
     "🐍 Backend": {
         "consultas": ["python", "fastapi", "backend", "django"],
-        "titulo_incluye": ["python", "backend", "back-end", "back end", "fastapi", "django", "developer", "desarrollador", "programador"],
+        "titulo_incluye": ["python", "backend", "back-end", "back end", "fastapi", "django", "developer", "desarrollador", "programador",
+                           "engineer", "ingeniero", "data", "automation", "automatización", "integraciones"],
     },
     "🛡️ SOC / Ciberseguridad": {
         "consultas": ["soc", "ciberseguridad", "cybersecurity", "security analyst", "seguridad informatica"],
@@ -33,7 +34,7 @@ PERFILES = {
 }
 
 # Si el título tiene alguna de estas, se descarta
-TITULO_EXCLUYE = ["senior", " sr", "sr.", "ssr", "semi senior", "semisenior", "lead", "líder", "lider", "principal",
+TITULO_EXCLUYE = [" senior", " sr ", " sr.", "lead", "líder", "lider", "principal",
                   "staff", "manager", "head", "director", "architect", "arquitecto", "gerente", "jefe"]
 
 # Remotive: ubicaciones aceptables (si la oferta exige otra región, se descarta)
@@ -46,6 +47,8 @@ def norm(t: str) -> str:
 
 def titulo_ok(titulo: str, incluye: list[str]) -> bool:
     t = norm(titulo)
+    for semi in ("semi senior", "semi-senior", "semisenior", "semi sr"):
+        t = t.replace(semi, "ssr")   # semi senior sí se acepta
     if any(x in t for x in TITULO_EXCLUYE):
         return False
     return any(x in t for x in incluye)
@@ -141,7 +144,7 @@ def cargar_vistos() -> dict:
 def guardar_vistos(vistos: dict) -> None:
     # borrar registros de más de 60 días para que el archivo no crezca sin fin
     limite = time.time() - 60 * 86400
-    vistos = {k: v for k, v in vistos.items() if v > limite}
+    vistos = {k: v for k, v in vistos.items() if k.startswith('_') or v > limite}
     SEEN_FILE.write_text(json.dumps(vistos, indent=0, sort_keys=True))
 
 
@@ -252,7 +255,9 @@ def formatear(perfil: str, o: dict) -> str:
 
 def main() -> None:
     vistos = cargar_vistos()
-    primera_vez = not vistos
+    primera_vez = "_activado" not in vistos
+    vistos["_activado"] = time.time() if primera_vez else vistos["_activado"]
+    revisadas = 0
     ahora = time.time()
     nuevas: list[tuple[str, dict]] = []
     errores = []
@@ -266,6 +271,7 @@ def main() -> None:
                 except Exception as ex:  # una fuente caída no frena al resto
                     errores.append(f"{fuente.__name__}('{consulta}'): {ex}")
                     continue
+                revisadas += len(resultados)
                 for o in resultados:
                     if o["id"] in vistos or not o["url"]:
                         continue
@@ -291,6 +297,9 @@ def main() -> None:
     if len(nuevas) > MAX_POR_CORRIDA:
         enviar_telegram(f"…y {len(nuevas) - MAX_POR_CORRIDA} ofertas más. Ajustá los filtros si son demasiadas.")
 
+    if not nuevas and not primera_vez:
+        enviar_telegram(f"📭 Sin ofertas nuevas que encajen. Revisé {revisadas} publicaciones"
+                        + (f" y oculté {descartadas} con compatibilidad baja." if descartadas else "."))
     if descartadas and nuevas:
         enviar_telegram(f"🔕 Oculté {descartadas} ofertas con compatibilidad menor a {PUNTAJE_MINIMO}%.")
 
